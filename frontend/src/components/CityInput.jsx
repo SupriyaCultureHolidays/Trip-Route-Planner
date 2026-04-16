@@ -1,127 +1,129 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 
-const POPULAR_CITIES = [
-  'Kochi', 'Alleppey', 'Thekkady', 'Munnar', 'Kovalam',
-  'Trivandrum', 'Varkala', 'Wayanad', 'Kozhikode', 'Thrissur',
-  'Goa', 'Mumbai', 'Delhi', 'Jaipur', 'Agra',
-  'Bangalore', 'Mysore', 'Ooty', 'Coorg', 'Hampi',
+const CITY_OPTIONS = [
+  'Agra', 'Ahmedabad', 'Ajmer', 'Alleppey', 'Amritsar', 'Aurangabad',
+  'Bangalore', 'Bhubaneswar', 'Chandigarh', 'Chennai', 'Coorg', 'Darjeeling',
+  'Dehradun', 'Delhi', 'Dharamshala', 'Gangtok', 'Goa', 'Gulmarg', 'Hampi',
+  'Haridwar', 'Hyderabad', 'Jaipur', 'Jaisalmer', 'Jodhpur', 'Kanyakumari',
+  'Kannur', 'Kasaragod', 'Kochi', 'Kodaikanal', 'Kolkata', 'Kozhikode',
+  'Kumarakom', 'Kashmir', 'Leh', 'Lucknow', 'Madurai', 'Manali', 'Mumbai',
+  'Munnar', 'Mysore', 'Noida', 'Ooty', 'Pahalgam', 'Pondicherry', 'Pune',
+  'Pushkar', 'Rameswaram', 'Rishikesh', 'Shimla', 'Srinagar', 'Thekkady',
+  'Thrissur', 'Tirupati', 'Trivandrum', 'Udaipur', 'Varanasi', 'Varkala',
+  'Visakhapatnam', 'Wayanad',
 ];
 
+function createRow(id, city = '') {
+  return { id, city };
+}
+
 export default function CityInput({ onSubmit, loading }) {
-  const [input, setInput] = useState('');
-  const [cities, setCities] = useState([]);
-  const [suggestions, setSuggestions] = useState([]);
+  const [rows, setRows] = useState([createRow(1)]);
 
-  function handleInputChange(e) {
-    const val = e.target.value;
-    setInput(val);
-    if (val.trim().length > 0) {
-      setSuggestions(
-        POPULAR_CITIES.filter(
-          (c) =>
-            c.toLowerCase().includes(val.toLowerCase()) &&
-            !cities.includes(c)
-        ).slice(0, 6)
-      );
-    } else {
-      setSuggestions([]);
-    }
+  const selectedCities = useMemo(
+    () => rows.map((r) => r.city).filter(Boolean),
+    [rows]
+  );
+
+  const canSubmit = selectedCities.length >= 2;
+
+  function updateRow(id, city) {
+    setRows((cur) => cur.map((r) => (r.id === id ? { ...r, city } : r)));
   }
 
-  function addCity(city) {
-    const trimmed = city.trim().replace(/\b\w/g, (c) => c.toUpperCase());
-    if (!trimmed || cities.includes(trimmed)) return;
-    setCities((prev) => [...prev, trimmed]);
-    setInput('');
-    setSuggestions([]);
+  function addRow(afterId) {
+    setRows((cur) => {
+      const nextId = Date.now() + Math.random();
+      const idx = cur.findIndex((r) => r.id === afterId);
+      const next = createRow(nextId);
+      if (idx === -1) return [...cur, next];
+      return [...cur.slice(0, idx + 1), next, ...cur.slice(idx + 1)];
+    });
   }
 
-  function removeCity(city) {
-    setCities((prev) => prev.filter((c) => c !== city));
-  }
-
-  function handleKeyDown(e) {
-    if (e.key === 'Enter' && input.trim()) {
-      addCity(input);
-    }
-  }
-
-  function handleSubmit() {
-    if (cities.length < 2) return;
-    onSubmit(cities);
+  function removeRow(id) {
+    setRows((cur) => (cur.length === 1 ? cur : cur.filter((r) => r.id !== id)));
   }
 
   return (
     <div className="city-input-card">
-      <h2>Select Cities</h2>
+      <h2>Cities</h2>
 
-      <div className="input-row">
-        <div className="input-wrapper">
-          <input
-            type="text"
-            placeholder="Type a city name..."
-            value={input}
-            onChange={handleInputChange}
-            onKeyDown={handleKeyDown}
-            disabled={loading}
-          />
-          {suggestions.length > 0 && (
-            <ul className="suggestions">
-              {suggestions.map((s) => (
-                <li key={s} onClick={() => addCity(s)}>
-                  📍 {s}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-        <button
-          className="btn-add"
-          onClick={() => addCity(input)}
-          disabled={!input.trim() || loading}
-        >
-          Add
-        </button>
+      <div className="city-picker-list">
+        {rows.map((row, index) => {
+          const usedByOthers = rows
+            .filter((r) => r.id !== row.id)
+            .map((r) => r.city)
+            .filter(Boolean);
+
+          return (
+            <div key={row.id} className="city-picker-row">
+              <div className="city-picker-field">
+                <label className="city-picker-label">
+                  <span className="step-num">{index + 1}</span>
+                  {index === 0 ? 'Start here' : index === rows.length - 1 && rows.length > 1 ? 'End city' : `Stop ${index + 1}`}
+                </label>
+                <select
+                  className="city-picker-select"
+                  value={row.city}
+                  onChange={(e) => updateRow(row.id, e.target.value)}
+                  disabled={loading}
+                >
+                  <option value="">Select a city…</option>
+                  {CITY_OPTIONS.filter(
+                    (city) => !usedByOthers.includes(city) || city === row.city
+                  ).map((city) => (
+                    <option key={city} value={city}>{city}</option>
+                  ))}
+                </select>
+              </div>
+
+              <div className="city-picker-actions">
+                <button
+                  type="button"
+                  className="picker-btn picker-plus"
+                  onClick={() => addRow(row.id)}
+                  disabled={loading}
+                  title="Add city after this"
+                >
+                  +
+                </button>
+                <button
+                  type="button"
+                  className="picker-btn picker-remove"
+                  onClick={() => removeRow(row.id)}
+                  disabled={loading || rows.length === 1 || index === 0}
+                  title="Remove"
+                >
+                  ×
+                </button>
+              </div>
+            </div>
+          );
+        })}
       </div>
 
-      {cities.length > 0 && (
+      {selectedCities.length > 0 && (
         <div className="city-tags">
-          {cities.map((city, i) => (
-            <span key={city} className="city-tag">
+          {selectedCities.map((city, i) => (
+            <span key={`${city}-${i}`} className="city-tag">
               <span className="tag-num">{i + 1}</span>
               {city}
-              <button onClick={() => removeCity(city)}>×</button>
             </span>
           ))}
         </div>
       )}
 
-      <div className="popular-section">
-        <p className="popular-label">Popular cities:</p>
-        <div className="popular-chips">
-          {POPULAR_CITIES.slice(0, 10).map((city) => (
-            <button
-              key={city}
-              className={`chip ${cities.includes(city) ? 'chip-active' : ''}`}
-              onClick={() => (cities.includes(city) ? removeCity(city) : addCity(city))}
-              disabled={loading}
-            >
-              {city}
-            </button>
-          ))}
-        </div>
-      </div>
-
       <button
         className="btn-submit"
-        onClick={handleSubmit}
-        disabled={cities.length < 2 || loading}
+        onClick={() => canSubmit && onSubmit(selectedCities)}
+        disabled={!canSubmit || loading}
       >
-        {loading ? 'Calculating...' : `🗺️ Find Best Route (${cities.length} cities)`}
+        {loading ? '⏳ Calculating…' : `🗺️ Find Best Route (${selectedCities.length} cities)`}
       </button>
 
-      {cities.length === 1 && (
-        <p className="hint">Add at least one more city to calculate a route.</p>
+      {selectedCities.length === 1 && (
+        <p className="hint">Add one more city to calculate a route.</p>
       )}
     </div>
   );

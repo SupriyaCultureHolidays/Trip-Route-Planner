@@ -1,100 +1,287 @@
-const { getItineraryData } = require('./itinerary.service');
-const { dijkstra } = require('../utils/dijkstra.util');
-const { getCityDistance } = require('../utils/graph.util');
+const { getCityCoords, haversine } = require('../utils/graph.util');
 
-/**
- * Score an edge: higher frequency + shorter distance = better.
- * score = frequency + (1 / distance)
- */
-function edgeScore(graph, from, to) {
-  const edge = graph[from]?.[to];
-  if (!edge) return 0;
-  return edge.frequency + 1 / (edge.distance || 1);
+const OSRM_BASE_URL = process.env.OSRM_BASE_URL;
+const NOMINATIM_BASE_URL = process.env.NOMINATIM_BASE_URL;
+const DEFAULT_USER_AGENT = process.env.OSM_USER_AGENT;
+const GEO_CACHE_TTL_MS = 1000 * 60 * 60 * 24;
+const ROUTE_CACHE_TTL_MS = 1000 * 60 * 10;
+
+const geocodeCache = new Map();
+const routeCache = new Map();
+const PLACE_ALIASES = {
+  channai: 'Chennai',
+  chenai: 'Chennai',
+  chennai: 'Chennai',
+  kasmir: 'Srinagar',
+  kashmir: 'Srinagar',
+  up: 'Lucknow',
+};
+
+function normalizePlaceName(place) {
+  if (typeof place !== 'string') return '';
+  const compact = place.trim().toLowerCase();
+  if (PLACE_ALIASES[compact]) return PLACE_ALIASES[compact];
+  return place
+    .trim()
+    .replace(/\s+/g, ' ')
+    .split(',')
+    .map((part) => part.trim().replace(/\b\w/g, (ch) => ch.toUpperCase()))
+    .join(', ');
 }
 
-/**
- * Greedy nearest-neighbor TSP heuristic.
- * Starts from the city with the best connectivity, always picks
- * the closest unvisited city next.
- *
- * @param {string[]} cities
- * @param {Object} graph
- * @returns {string[]} ordered route
- */
-function greedyOrder(cities, graph) {
-  if (cities.length <= 1) return [...cities];
+function dedupePlaces(places) {
+  const seen = new Set();
+  const normalized = [];
 
-  // Pick start: city with highest total edge score to others in the set
-  const citySet = new Set(cities);
-  let bestStart = cities[0];
-  let bestScore = -Infinity;
+  for (const place of places) {
+    const name = normalizePlaceName(place);
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    normalized.push(name);
+  }
 
-  for (const city of cities) {
-    let score = 0;
-    for (const other of cities) {
-      if (other !== city) score += edgeScore(graph, city, other);
+  return normalized;
+}
+
+function getCachedValue(cache, key) {
+  const item = cache.get(key);
+  if (!item) return null;
+  if (Date.now() > item.expiresAt) {
+    cache.delete(key);
+    return null;
+  }
+  return item.value;
+}
+
+function setCachedValue(cache, key, value, ttlMs) {
+  cache.set(key, { value, expiresAt: Date.now() + ttlMs });
+}
+
+async function fetchJson(url, options = {}) {
+  const timeoutMs = options.timeoutMs || 5000;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetch(url, {
+      ...options,
+      signal: controller.signal,
+      headers: {
+        'User-Agent': DEFAULT_USER_AGENT,
+        Accept: 'application/json',
+        ...(options.headers || {}),
+      },
+    });
+
+    if (!response.ok) {
+      throw new Error(`Request failed with status ${response.status}`);
     }
-    if (score > bestScore) {
-      bestScore = score;
-      bestStart = city;
+
+    return response.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function geocodePlace(place) {
+  const normalized = normalizePlaceName(place);
+  if (!normalized) return null;
+  if (!NOMINATIM_BASE_URL) throw new Error('NOMINATIM_BASE_URL is not configured');
+
+  const cacheKey = normalized.toLowerCase();
+  const cached = getCachedValue(geocodeCache, cacheKey);
+  if (cached) return cached;
+
+  const fallback = getCityCoords(normalized);
+  if (fallback) {
+    const result = { name: normalized, lat: fallback.lat, lon: fallback.lon, source: 'fallback' };
+    setCachedValue(geocodeCache, cacheKey, result, GEO_CACHE_TTL_MS);
+    return result;
+  }
+
+  const candidates = [normalized, `${normalized}, India`];
+
+  for (const query of candidates) {
+    const url = `${NOMINATIM_BASE_URL}/search?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`;
+    const matches = await fetchJson(url, { timeoutMs: 3500 });
+    if (Array.isArray(matches) && matches.length > 0) {
+      const hit = matches[0];
+      const result = {
+        name: normalized,
+        lat: Number(hit.lat),
+        lon: Number(hit.lon),
+        displayName: hit.display_name,
+        source: 'nominatim',
+      };
+      setCachedValue(geocodeCache, cacheKey, result, GEO_CACHE_TTL_MS);
+      return result;
     }
   }
 
-  const visited = new Set([bestStart]);
-  const route = [bestStart];
+  return null;
+}
 
-  while (visited.size < cities.length) {
-    const current = route[route.length - 1];
-    let nearest = null;
-    let minDist = Infinity;
+async function geocodePlaces(places) {
+  const results = [];
+  const missing = [];
 
-    for (const city of cities) {
-      if (visited.has(city)) continue;
-      const dist = graph[current]?.[city]?.distance ?? getCityDistance(current, city);
-      if (dist < minDist) {
-        minDist = dist;
-        nearest = city;
+  for (const place of places) {
+    const geo = await geocodePlace(place);
+    if (geo) {
+      results.push(geo);
+    } else {
+      missing.push(normalizePlaceName(place));
+    }
+  }
+
+  return { geocoded: results, missing };
+}
+
+function buildFallbackMatrix(points) {
+  const matrix = points.map(() => points.map(() => Infinity));
+
+  for (let i = 0; i < points.length; i += 1) {
+    matrix[i][i] = 0;
+    for (let j = i + 1; j < points.length; j += 1) {
+      const dist = haversine(
+        { lat: points[i].lat, lon: points[i].lon },
+        { lat: points[j].lat, lon: points[j].lon }
+      );
+      matrix[i][j] = dist;
+      matrix[j][i] = dist;
+    }
+  }
+
+  return { matrix, units: 'km', source: 'fallback' };
+}
+
+async function getRoadMatrix(points) {
+  if (points.length <= 1) {
+    return { matrix: [[0]], units: 'km', source: 'single' };
+  }
+  if (!OSRM_BASE_URL) throw new Error('OSRM_BASE_URL is not configured');
+
+  const coords = points.map((p) => `${p.lon},${p.lat}`).join(';');
+  const cacheKey = coords;
+  const cached = getCachedValue(routeCache, `matrix:${cacheKey}`);
+  if (cached) return cached;
+
+  const url = `${OSRM_BASE_URL}/table/v1/driving/${coords}?annotations=distance,duration&sources=all&destinations=all`;
+
+  try {
+    const payload = await fetchJson(url, { timeoutMs: 5000 });
+    if (!payload.distances) {
+      throw new Error('OSRM table response missing distances');
+    }
+
+    const matrix = payload.distances.map((row) =>
+      row.map((value) => (Number.isFinite(value) ? value / 1000 : Infinity))
+    );
+
+    const result = { matrix, units: 'km', source: 'osrm' };
+    setCachedValue(routeCache, `matrix:${cacheKey}`, result, ROUTE_CACHE_TTL_MS);
+    return result;
+  } catch (err) {
+    return buildFallbackMatrix(points);
+  }
+}
+
+async function getRouteGeometry(points) {
+  if (points.length <= 1) return null;
+  if (!OSRM_BASE_URL) throw new Error('OSRM_BASE_URL is not configured');
+
+  const coords = points.map((p) => `${p.lon},${p.lat}`).join(';');
+  const cacheKey = coords;
+  const cached = getCachedValue(routeCache, `route:${cacheKey}`);
+  if (cached) return cached;
+
+  const url = `${OSRM_BASE_URL}/route/v1/driving/${coords}?overview=full&geometries=geojson&steps=false`;
+
+  try {
+    const payload = await fetchJson(url, { timeoutMs: 5000 });
+    const route = payload.routes?.[0];
+    if (!route) throw new Error('OSRM route response missing routes');
+
+    const result = {
+      distanceKm: route.distance / 1000,
+      durationMinutes: route.duration / 60,
+      geometry: route.geometry,
+    };
+    setCachedValue(routeCache, `route:${cacheKey}`, result, ROUTE_CACHE_TTL_MS);
+    return result;
+  } catch (err) {
+    return null;
+  }
+}
+
+function routeDistance(order, matrix) {
+  let total = 0;
+  for (let i = 0; i < order.length - 1; i += 1) {
+    const segment = matrix[order[i]]?.[order[i + 1]];
+    total += Number.isFinite(segment) ? segment : Infinity;
+  }
+  return total;
+}
+
+function nearestNeighborFromStart(startIndex, matrix) {
+  const n = matrix.length;
+  const visited = new Set([startIndex]);
+  const order = [startIndex];
+
+  while (visited.size < n) {
+    const current = order[order.length - 1];
+    let bestNext = null;
+    let bestDistance = Infinity;
+
+    for (let candidate = 0; candidate < n; candidate += 1) {
+      if (visited.has(candidate)) continue;
+      const distance = matrix[current]?.[candidate];
+      if (!Number.isFinite(distance)) continue;
+      if (distance < bestDistance) {
+        bestDistance = distance;
+        bestNext = candidate;
       }
     }
 
-    if (!nearest) break;
-    visited.add(nearest);
-    route.push(nearest);
+    if (bestNext === null) {
+      for (let candidate = 0; candidate < n; candidate += 1) {
+        if (!visited.has(candidate)) {
+          bestNext = candidate;
+          break;
+        }
+      }
+    }
+
+    if (bestNext === null) break;
+    visited.add(bestNext);
+    order.push(bestNext);
   }
 
-  return route;
+  return order;
 }
 
-/**
- * Detect backtracking: a route backtracks if a later city is geographically
- * closer to the start than an earlier city in the same direction.
- * Simple heuristic: flag if total distance with reversed segment is shorter.
- */
-function removeBacktracking(route, graph) {
-  if (route.length <= 2) return route;
+function twoOptImprove(order, matrix) {
+  if (order.length <= 3) return order;
 
   let improved = true;
-  let current = [...route];
+  let current = [...order];
 
-  // 2-opt improvement: try reversing sub-segments to reduce total distance
   while (improved) {
     improved = false;
-    for (let i = 0; i < current.length - 2; i++) {
-      for (let j = i + 2; j < current.length; j++) {
-        const before =
-          (graph[current[i]]?.[current[i + 1]]?.distance ?? getCityDistance(current[i], current[i + 1])) +
-          (j + 1 < current.length
-            ? graph[current[j]]?.[current[j + 1]]?.distance ?? getCityDistance(current[j], current[j + 1])
-            : 0);
 
-        const after =
-          (graph[current[i]]?.[current[j]]?.distance ?? getCityDistance(current[i], current[j])) +
-          (j + 1 < current.length
-            ? graph[current[i + 1]]?.[current[j + 1]]?.distance ?? getCityDistance(current[i + 1], current[j + 1])
-            : 0);
+    for (let i = 0; i < current.length - 2; i += 1) {
+      for (let j = i + 2; j < current.length; j += 1) {
+        const a = current[i];
+        const b = current[i + 1];
+        const c = current[j];
+        const d = current[j + 1];
+
+        const before = (matrix[a]?.[b] ?? Infinity) + (d !== undefined ? (matrix[c]?.[d] ?? Infinity) : 0);
+        const after = (matrix[a]?.[c] ?? Infinity) + (d !== undefined ? (matrix[b]?.[d] ?? Infinity) : 0);
 
         if (after < before) {
-          // Reverse the segment between i+1 and j
           current = [
             ...current.slice(0, i + 1),
             ...current.slice(i + 1, j + 1).reverse(),
@@ -109,51 +296,187 @@ function removeBacktracking(route, graph) {
   return current;
 }
 
-/**
- * Expand a greedy-ordered route by inserting intermediate cities
- * found via Dijkstra between each consecutive pair.
- */
-function expandWithDijkstra(orderedCities, graph) {
-  if (orderedCities.length <= 1) return orderedCities;
+function findRoute(start, places, matrix) {
+  const route = [start];
+  const remaining = new Set(places.filter((_, idx) => idx !== start));
 
-  const fullRoute = [orderedCities[0]];
+  while (remaining.size) {
+    const current = route[route.length - 1];
+    let nearest = null;
+    let nearestDistance = Infinity;
 
-  for (let i = 0; i < orderedCities.length - 1; i++) {
-    const from = orderedCities[i];
-    const to = orderedCities[i + 1];
-    const { path } = dijkstra(graph, from, to);
+    for (const candidate of remaining) {
+      const distance = matrix[current]?.[candidate] ?? Infinity;
+      if (distance < nearestDistance) {
+        nearestDistance = distance;
+        nearest = candidate;
+      }
+    }
 
-    // Add intermediate cities (skip first since it's already in fullRoute)
-    if (path.length > 1) {
-      fullRoute.push(...path.slice(1));
-    } else {
-      // No path in graph — add destination directly
-      fullRoute.push(to);
+    if (nearest === null) break;
+    route.push(nearest);
+    remaining.delete(nearest);
+  }
+
+  return route;
+}
+
+function formatRoute(points, order) {
+  return order.map((index) => points[index].name);
+}
+
+function farthestNeighborFromStart(startIndex, matrix) {
+  const n = matrix.length;
+  const visited = new Set([startIndex]);
+  const order = [startIndex];
+
+  while (visited.size < n) {
+    const current = order[order.length - 1];
+    let worstNext = null;
+    let worstDistance = -1;
+
+    for (let candidate = 0; candidate < n; candidate += 1) {
+      if (visited.has(candidate)) continue;
+      const distance = matrix[current]?.[candidate];
+      if (!Number.isFinite(distance)) continue;
+      if (distance > worstDistance) {
+        worstDistance = distance;
+        worstNext = candidate;
+      }
+    }
+
+    if (worstNext === null) {
+      for (let candidate = 0; candidate < n; candidate += 1) {
+        if (!visited.has(candidate)) {
+          worstNext = candidate;
+          break;
+        }
+      }
+    }
+
+    if (worstNext === null) break;
+    visited.add(worstNext);
+    order.push(worstNext);
+  }
+
+  return order;
+}
+
+function buildAvoidRoute(points, matrix) {
+  let worstOrder = null;
+  let worstDistance = -1;
+
+  for (let startIndex = 0; startIndex < points.length; startIndex += 1) {
+    const candidate = farthestNeighborFromStart(startIndex, matrix);
+    const distance = routeDistance(candidate, matrix);
+    if (distance > worstDistance) {
+      worstDistance = distance;
+      worstOrder = candidate;
     }
   }
 
-  return fullRoute;
+  return {
+    order: worstOrder || points.map((_, index) => index),
+    route: formatRoute(points, worstOrder || points.map((_, index) => index)),
+    totalDistance: Number.isFinite(worstDistance) ? worstDistance : 0,
+  };
 }
 
-/**
- * Calculate total route distance.
- */
-function calcTotalDistance(route, graph) {
-  let total = 0;
-  for (let i = 0; i < route.length - 1; i++) {
-    total += graph[route[i]]?.[route[i + 1]]?.distance ?? getCityDistance(route[i], route[i + 1]);
+function buildHumanSummary({ route, avoidRoute, totalDistance, matrixSource }) {
+  const finalLine = `Final Route: ${route.join(' -> ')}`;
+  const avoidLine = `Avoid Route: ${avoidRoute.join(' -> ')}`;
+  const reason = route.length > 2
+    ? 'This order reduces zig-zag travel by moving through nearby stops first and saving longer jumps for later.'
+    : 'This is the shortest direct connection between the selected places.';
+  const sourceLine = matrixSource === 'osrm'
+    ? 'Road distance was calculated with OSRM using OpenStreetMap data.'
+    : 'Road distance was estimated from coordinates because live OSRM data was unavailable.';
+
+  return {
+    title: 'Best Route',
+    finalLine,
+    avoidLine,
+    reason,
+    sourceLine,
+    distanceLine: `Estimated total distance: ${Math.round(totalDistance)} km`,
+  };
+}
+
+async function generateOllamaSummary(prompt) {
+  const baseUrl = process.env.OLLAMA_BASE_URL;
+  const model = process.env.OLLAMA_MODEL;
+
+  if (!baseUrl || !model) return null;
+
+  try {
+    const payload = await fetchJson(`${baseUrl.replace(/\/$/, '')}/api/generate`, {
+      method: 'POST',
+      timeoutMs: 8000,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        prompt,
+        stream: false,
+      }),
+    });
+
+    return typeof payload.response === 'string' ? payload.response.trim() : null;
+  } catch (err) {
+    return null;
   }
-  return total;
 }
 
-function normalizePlaceName(place) {
-  if (typeof place !== 'string') return '';
-  return place
-    .trim()
-    .replace(/\s+/g, ' ')
-    .split(',')
-    .map((part) => part.trim().replace(/\b\w/g, (ch) => ch.toUpperCase()))
-    .join(', ');
+async function optimizeRoute(points, forcedStart = '') {
+  const matrixResult = await getRoadMatrix(points);
+  const matrix = matrixResult.matrix;
+
+  if (points.length <= 1) {
+    return {
+      order: points.map((_, index) => index),
+      route: points.map((point) => point.name),
+      totalDistance: 0,
+      optimized: true,
+      matrixSource: matrixResult.source,
+    };
+  }
+
+  const candidateStarts = forcedStart
+    ? [points.findIndex((point) => point.name.toLowerCase() === forcedStart.toLowerCase())].filter((index) => index >= 0)
+    : points.map((_, index) => index);
+
+  const startsToEvaluate = candidateStarts.length > 0 ? candidateStarts : points.map((_, index) => index);
+
+  let bestOrder = null;
+  let bestDistance = Infinity;
+
+  for (const startIndex of startsToEvaluate) {
+    const greedyOrder = findRoute(startIndex, points.map((_, index) => index), matrix);
+    const improvedOrder = twoOptImprove(greedyOrder, matrix);
+    const distance = routeDistance(improvedOrder, matrix);
+
+    if (distance < bestDistance) {
+      bestDistance = distance;
+      bestOrder = improvedOrder;
+    }
+  }
+
+  if (!bestOrder) {
+    bestOrder = points.map((_, index) => index);
+    bestDistance = routeDistance(bestOrder, matrix);
+  }
+
+  const route = formatRoute(points, bestOrder);
+  const geometry = await getRouteGeometry(bestOrder.map((index) => points[index]));
+
+  return {
+    order: bestOrder,
+    route,
+    bestStart: route[0] || '',
+    totalDistance: Number.isFinite(bestDistance) ? bestDistance : 0,
+    optimized: true,
+    matrixSource: matrixResult.source,
+    geometry,
+  };
 }
 
 function getTransferSuggestion(distance) {
@@ -184,53 +507,83 @@ function getTransferSuggestion(distance) {
   };
 }
 
-/**
- * Main entry point: compute best route for a list of cities.
- *
- * @param {string[]} inputCities
- * @returns {{ route: string[], totalDistance: number, optimized: boolean, message?: string }}
- */
-async function getBestRoute(inputCities) {
-  // Edge cases
-  if (!inputCities || inputCities.length === 0) {
-    return { route: [], totalDistance: 0, optimized: false, message: 'No cities provided' };
+async function getBestRoute(inputPlaces, start = '') {
+  if (!Array.isArray(inputPlaces) || inputPlaces.length === 0) {
+    return { route: [], totalDistance: 0, optimized: false };
   }
 
-  const normalized = [...new Set(inputCities.map((c) => c.trim().replace(/\b\w/g, (ch) => ch.toUpperCase())))];
+  const normalized = dedupePlaces(inputPlaces);
+  if (normalized.length === 0) {
+    return { route: [], totalDistance: 0, optimized: false };
+  }
 
   if (normalized.length === 1) {
-    return { route: normalized, totalDistance: 0, optimized: true };
+    return {
+      route: normalized,
+      totalDistance: 0,
+      optimized: true,
+      bestStart: normalized[0],
+    };
   }
 
-  const { graph } = await getItineraryData();
-
-  // Warn about unknown cities (not in graph)
-  const unknownCities = normalized.filter((c) => !graph[c]);
-  if (unknownCities.length > 0) {
-    console.warn(`[Route] Unknown cities (not in graph): ${unknownCities.join(', ')}`);
+  const { geocoded, missing } = await geocodePlaces(normalized);
+  if (geocoded.length === 0) {
+    return {
+      route: normalized,
+      totalDistance: 0,
+      optimized: false,
+      warning: 'No locations could be geocoded. Showing the submitted order instead.',
+    };
   }
 
-  // Step 1: Greedy ordering to get a good initial sequence
-  const greedyRoute = greedyOrder(normalized, graph);
+  const optimized = await optimizeRoute(geocoded, normalizePlaceName(start));
+  const matrixResult = await getRoadMatrix(geocoded);
+  const avoidRoute = buildAvoidRoute(geocoded, matrixResult.matrix);
+  const summary = buildHumanSummary({
+    route: optimized.route,
+    avoidRoute: avoidRoute.route,
+    totalDistance: optimized.totalDistance,
+    matrixSource: optimized.matrixSource,
+  });
 
-  // Step 2: 2-opt to remove backtracking
-  const optimizedOrder = removeBacktracking(greedyRoute, graph);
-
-  // Step 3: Expand with Dijkstra to fill intermediate stops
-  const fullRoute = expandWithDijkstra(optimizedOrder, graph);
-
-  // Step 4: Deduplicate consecutive cities
-  const dedupedRoute = fullRoute.filter((city, i) => i === 0 || city !== fullRoute[i - 1]);
-
-  const totalDistance = calcTotalDistance(dedupedRoute, graph);
+  const ollamaPrompt = [
+    'You are a friendly travel assistant.',
+    'Explain the best route in 3 short bullet points.',
+    `Final route: ${summary.finalLine}`,
+    `Avoid route: ${summary.avoidLine}`,
+    `Why: ${summary.reason}`,
+    'Keep it simple, human, and concise. Mention zig-zag travel if relevant.',
+  ].join('\n');
+  const humanAnswer = (await generateOllamaSummary(ollamaPrompt)) || [
+    summary.finalLine,
+    summary.avoidLine,
+    summary.reason,
+    summary.sourceLine,
+    summary.distanceLine,
+  ].join('\n');
 
   return {
-    route: dedupedRoute,
-    totalDistance,
+    route: optimized.route,
+    totalDistance: optimized.totalDistance,
     optimized: true,
-    ...(unknownCities.length > 0 && {
-      warning: `Cities not found in itinerary data (using coordinate fallback): ${unknownCities.join(', ')}`,
+    bestStart: optimized.bestStart,
+    matrixSource: optimized.matrixSource,
+    geometry: optimized.geometry,
+    avoidRoute: avoidRoute.route,
+    avoidDistance: avoidRoute.totalDistance,
+    humanAnswer,
+    summary,
+    ...(missing.length > 0 && {
+      warning: `No geocode found for: ${missing.join(', ')}. Those places were skipped.`,
     }),
+  };
+}
+
+function normalizeDayInput(day, index) {
+  return {
+    dayNumber: Number(day.dayNumber) || index + 1,
+    location: normalizePlaceName(day.location || day.city || day.place),
+    note: typeof day.note === 'string' ? day.note.trim() : '',
   };
 }
 
@@ -240,6 +593,7 @@ async function getTripTransitions(inputDays, tripName = '') {
       tripName,
       days: [],
       transitions: [],
+      bestRoute: { route: [], totalDistance: 0, optimized: false },
       summary: {
         totalDays: 0,
         routeChanges: 0,
@@ -249,20 +603,15 @@ async function getTripTransitions(inputDays, tripName = '') {
   }
 
   const days = inputDays
-    .map((day, index) => ({
-      dayNumber: Number(day.dayNumber) || index + 1,
-      location: normalizePlaceName(day.location || day.city || day.place),
-      note: typeof day.note === 'string' ? day.note.trim() : '',
-    }))
+    .map(normalizeDayInput)
     .filter((day) => day.location);
 
   days.sort((a, b) => a.dayNumber - b.dayNumber);
 
-  const { graph } = await getItineraryData();
   const transitions = [];
   let totalDistance = 0;
 
-  for (let i = 0; i < days.length - 1; i++) {
+  for (let i = 0; i < days.length - 1; i += 1) {
     const fromDay = days[i];
     const toDay = days[i + 1];
     const sameLocation = fromDay.location.toLowerCase() === toDay.location.toLowerCase();
@@ -285,7 +634,7 @@ async function getTripTransitions(inputDays, tripName = '') {
       continue;
     }
 
-    const routeResult = await getBestRoute([fromDay.location, toDay.location]);
+    const routeResult = await getBestRoute([fromDay.location, toDay.location], fromDay.location);
     const transferSuggestion = getTransferSuggestion(routeResult.totalDistance);
     totalDistance += routeResult.totalDistance;
 
@@ -304,11 +653,13 @@ async function getTripTransitions(inputDays, tripName = '') {
   }
 
   const routeChanges = transitions.filter((transition) => transition.changed).length;
+  const bestRoute = await getBestRoute([...new Set(days.map((day) => day.location))]);
 
   return {
     tripName: tripName.trim(),
     days,
     transitions,
+    bestRoute,
     summary: {
       totalDays: days.length,
       routeChanges,
@@ -317,4 +668,4 @@ async function getTripTransitions(inputDays, tripName = '') {
   };
 }
 
-module.exports = { getBestRoute, getTripTransitions };
+module.exports = { getBestRoute, getTripTransitions, getTransferSuggestion, normalizePlaceName };

@@ -3,17 +3,18 @@ const { invalidateCache, getItineraryData } = require('../services/itinerary.ser
 
 async function bestRoute(req, res) {
   try {
-    const { cities } = req.body;
+    const { cities, places, start } = req.body;
+    const input = Array.isArray(cities) ? cities : places;
 
-    if (!Array.isArray(cities)) {
-      return res.status(400).json({ error: '"cities" must be an array of city names' });
+    if (!Array.isArray(input)) {
+      return res.status(400).json({ error: '"cities" or "places" must be an array of place names' });
     }
 
-    if (cities.length === 0) {
-      return res.status(400).json({ error: '"cities" array cannot be empty' });
+    if (input.length === 0) {
+      return res.status(400).json({ error: '"cities" or "places" array cannot be empty' });
     }
 
-    const result = await getBestRoute(cities);
+    const result = await getBestRoute(input, start);
     return res.json(result);
   } catch (err) {
     console.error('[Controller] bestRoute error:', err.message);

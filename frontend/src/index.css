@@ -1,37 +1,37 @@
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap');
+
 :root {
-  font-family: 'Inter', 'Segoe UI', system-ui, sans-serif;
+  --bg: #060c18;
+  --surface: rgba(255,255,255,0.03);
+  --surface-hover: rgba(255,255,255,0.06);
+  --border: rgba(255,255,255,0.08);
+  --border-accent: rgba(100,210,255,0.35);
+  --text-primary: #eef4ff;
+  --text-secondary: #7a96b4;
+  --text-muted: #3d5570;
+  --accent: #64d2ff;
+  --accent-warm: #ffd166;
+  --accent-green: #7ef0a8;
+  --accent-red: #ff7c8d;
+  --glow: rgba(100,210,255,0.15);
+  font-family: 'Inter', system-ui, sans-serif;
   line-height: 1.5;
   font-weight: 400;
-  color: #c8d8ec;
-  background: #080e1a;
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
+  color: var(--text-primary);
+  background: var(--bg);
   -webkit-font-smoothing: antialiased;
   color-scheme: dark;
 }
 
-* {
-  box-sizing: border-box;
-}
+* { box-sizing: border-box; margin: 0; padding: 0; }
 
 html, body {
-  margin: 0;
   min-height: 100vh;
-  background:
-    radial-gradient(ellipse at 70% 0%, rgba(116, 216, 255, 0.07) 0%, transparent 50%),
-    radial-gradient(ellipse at 10% 80%, rgba(255, 209, 102, 0.06) 0%, transparent 45%),
-    #080e1a;
+  background: var(--bg);
 }
 
-button, input, select, textarea {
-  font: inherit;
-  color: inherit;
-}
-
-a {
-  color: inherit;
-  text-decoration: none;
-}
+button, input, select, textarea { font: inherit; color: inherit; }
+a { color: inherit; text-decoration: none; }
 
 #root {
   min-height: 100vh;
@@ -39,18 +39,7 @@ a {
   flex-direction: column;
 }
 
-/* Scrollbar */
-::-webkit-scrollbar {
-  width: 6px;
-  height: 6px;
-}
-::-webkit-scrollbar-track {
-  background: transparent;
-}
-::-webkit-scrollbar-thumb {
-  background: rgba(255,255,255,0.1);
-  border-radius: 3px;
-}
-::-webkit-scrollbar-thumb:hover {
-  background: rgba(255,255,255,0.18);
-}
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: rgba(255,255,255,0.1); border-radius: 99px; }
+::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,0.2); }

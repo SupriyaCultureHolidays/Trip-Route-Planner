@@ -104,6 +104,10 @@ const CITY_COORDS = {
   Andaman: { lat: 11.7401, lon: 92.6586 },
   'Port Blair': { lat: 11.6234, lon: 92.7265 },
   Havelock: { lat: 12.0167, lon: 92.9833 },
+  Ahmedabad: { lat: 23.0225, lon: 72.5714 },
+  Aurangabad: { lat: 19.8762, lon: 75.3433 },
+  Kodaikanal: { lat: 10.2381, lon: 77.4892 },
+  Ajmer: { lat: 26.4499, lon: 74.6399 },
 };
 
 /**

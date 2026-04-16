@@ -1,8 +1,11 @@
 export default function Loader() {
   return (
     <div className="loader-wrapper">
-      <div className="loader-spinner" />
-      <p>Analyzing routes…</p>
+      <div className="loader-ring" />
+      <p className="loader-text">Calculating optimal route…</p>
+      <div className="loader-dots">
+        <span /><span /><span />
+      </div>
     </div>
   );
 }

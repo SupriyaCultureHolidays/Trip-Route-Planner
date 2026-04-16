@@ -6,10 +6,14 @@ const routeRoutes = require('./routes/route.routes');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+const CORS_ORIGINS = (process.env.CORS_ORIGINS || '')
+  .split(',')
+  .map((origin) => origin.trim())
+  .filter(Boolean);
 
 // Allow frontend (port 5173 for Vite, 3001 fallback)
 app.use(cors({
-  origin: ['http://localhost:5173', 'http://localhost:3001', 'http://127.0.0.1:5173'],
+  origin: CORS_ORIGINS.length > 0 ? CORS_ORIGINS : false,
   methods: ['GET', 'POST'],
 }));
 
