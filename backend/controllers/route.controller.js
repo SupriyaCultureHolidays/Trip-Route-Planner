@@ -1,5 +1,5 @@
 const { getBestRoute, getTripTransitions } = require('../services/route.service');
-const { invalidateCache, getItineraryData } = require('../services/itinerary.service');
+const { invalidateCache, getItineraryData, getPackages } = require('../services/itinerary.service');
 
 async function bestRoute(req, res) {
   try {
@@ -58,4 +58,39 @@ async function getCities(req, res) {
   }
 }
 
-module.exports = { bestRoute, refreshCache, tripTransitions, getCities };
+async function listPackages(req, res) {
+  try {
+    const packages = await getPackages();
+    return res.json({ packages });
+  } catch (err) {
+    return res.status(500).json({ error: err.message });
+  }
+}
+
+async function packageRoute(req, res) {
+  try {
+    const { packageId, startLocation } = req.body;
+    if (!packageId) return res.status(400).json({ error: '"packageId" is required' });
+
+    const packages = await getPackages();
+    const pkg = packages.find((p) => String(p.packageId) === String(packageId));
+    if (!pkg) return res.status(404).json({ error: 'Package not found' });
+
+    // Build day objects for getTripTransitions using location field
+    const days = pkg.days
+      .filter((d) => d.location && !d.location.toLowerCase().includes('departure'))
+      .map((d) => ({
+        dayNumber: d.dayNumber,
+        location: d.location,
+        note: d.description,
+      }));
+
+    const result = await getTripTransitions(days, `Package ${packageId}`);
+    return res.json({ ...result, packageDays: pkg.days });
+  } catch (err) {
+    console.error('[Controller] packageRoute error:', err.message);
+    return res.status(500).json({ error: 'Internal server error', details: err.message });
+  }
+}
+
+module.exports = { bestRoute, refreshCache, tripTransitions, getCities, listPackages, packageRoute };
