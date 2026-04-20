@@ -75,6 +75,9 @@ async function fetchJson(url, options = {}) {
       },
     });
 
+    if (response.status === 429) {
+      return null;
+    }
     if (!response.ok) {
       throw new Error(`Request failed with status ${response.status}`);
     }
@@ -106,6 +109,7 @@ async function geocodePlace(place) {
   for (const query of candidates) {
     const url = `${NOMINATIM_BASE_URL}/search?format=jsonv2&limit=1&q=${encodeURIComponent(query)}`;
     const matches = await fetchJson(url, { timeoutMs: 3500 });
+    if (!matches) return null;
     if (Array.isArray(matches) && matches.length > 0) {
       const hit = matches[0];
       const result = {
@@ -123,16 +127,21 @@ async function geocodePlace(place) {
   return null;
 }
 
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function geocodePlaces(places) {
   const results = [];
   const missing = [];
 
-  for (const place of places) {
-    const geo = await geocodePlace(place);
+  for (let i = 0; i < places.length; i++) {
+    if (i > 0) await sleep(1100);
+    const geo = await geocodePlace(places[i]);
     if (geo) {
       results.push(geo);
     } else {
-      missing.push(normalizePlaceName(place));
+      missing.push(normalizePlaceName(places[i]));
     }
   }
 
@@ -587,7 +596,7 @@ function normalizeDayInput(day, index) {
   };
 }
 
-async function getTripTransitions(inputDays, tripName = '') {
+async function getTripTransitions(inputDays, tripName = '', preferredStart = '') {
   if (!Array.isArray(inputDays) || inputDays.length === 0) {
     return {
       tripName,
@@ -653,7 +662,7 @@ async function getTripTransitions(inputDays, tripName = '') {
   }
 
   const routeChanges = transitions.filter((transition) => transition.changed).length;
-  const bestRoute = await getBestRoute([...new Set(days.map((day) => day.location))]);
+  const bestRoute = await getBestRoute([...new Set(days.map((day) => day.location))], preferredStart);
 
   return {
     tripName: tripName.trim(),

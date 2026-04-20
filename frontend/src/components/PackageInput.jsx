@@ -2,7 +2,13 @@ import { useEffect, useState } from 'react';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL?.replace('/best-route', '');
 
-export default function PackageInput({ onSubmit, loading }) {
+export default function PackageInput({
+  onSubmit,
+  loading,
+  cities = [],
+  citiesLoading = false,
+  citiesError = '',
+}) {
   const [packages, setPackages] = useState([]);
   const [fetching, setFetching] = useState(true);
   const [fetchError, setFetchError] = useState('');
@@ -22,6 +28,7 @@ export default function PackageInput({ onSubmit, loading }) {
         setFetching(false);
       }
     }
+
     load();
   }, []);
 
@@ -31,11 +38,10 @@ export default function PackageInput({ onSubmit, loading }) {
     ? selectedPkg.days.filter((d) => d.location && !d.location.toLowerCase().includes('departure'))
     : [];
 
-  // Detect location changes between consecutive days
   const locationChanges = [];
   for (let i = 0; i < activeDays.length - 1; i++) {
     if (activeDays[i].location.toLowerCase() !== activeDays[i + 1].location.toLowerCase()) {
-      locationChanges.push(`${activeDays[i].location} → ${activeDays[i + 1].location}`);
+      locationChanges.push(`${activeDays[i].location} -> ${activeDays[i + 1].location}`);
     }
   }
 
@@ -45,7 +51,7 @@ export default function PackageInput({ onSubmit, loading }) {
   }
 
   if (fetching) {
-    return <div className="pkg-loading">Loading packages…</div>;
+    return <div className="pkg-loading">Loading packages...</div>;
   }
 
   if (fetchError) {
@@ -56,6 +62,12 @@ export default function PackageInput({ onSubmit, loading }) {
     <div className="city-input-card">
       <h2>Select Package</h2>
 
+      {(citiesError || citiesLoading) && (
+        <div className="pkg-error">
+          {citiesError ? `⚠️ ${citiesError}` : 'Loading cities from the database...'}
+        </div>
+      )}
+
       <div className="city-picker-field">
         <label className="city-picker-label">
           <span className="step-num">1</span>
@@ -64,13 +76,16 @@ export default function PackageInput({ onSubmit, loading }) {
         <select
           className="city-picker-select"
           value={selectedId}
-          onChange={(e) => { setSelectedId(e.target.value); setStartLocation(''); }}
+          onChange={(e) => {
+            setSelectedId(e.target.value);
+            setStartLocation('');
+          }}
           disabled={loading}
         >
-          <option value="">Choose a package…</option>
+          <option value="">Choose a package...</option>
           {packages.map((pkg) => (
             <option key={pkg.packageId} value={pkg.packageId}>
-              Package {pkg.packageId} — {pkg.days.length} days
+              Package {pkg.packageId} - {pkg.days.length} days
             </option>
           ))}
         </select>
@@ -83,14 +98,19 @@ export default function PackageInput({ onSubmit, loading }) {
               <span className="step-num">2</span>
               Your Starting Location
             </label>
-            <input
+            <select
               className="city-picker-select"
-              type="text"
-              placeholder="e.g. Dhaka, Chittagong…"
               value={startLocation}
               onChange={(e) => setStartLocation(e.target.value)}
-              disabled={loading}
-            />
+              disabled={loading || citiesLoading || cities.length === 0}
+            >
+              <option value="">Select a starting city...</option>
+              {cities.map((city) => (
+                <option key={city} value={city}>
+                  {city}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="pkg-itinerary">
@@ -101,7 +121,7 @@ export default function PackageInput({ onSubmit, loading }) {
                 <div key={day.id} className={`pkg-day-row ${isDeparture ? 'departure' : ''}`}>
                   <div className="pkg-day-badge">{day.day}</div>
                   <div className="pkg-day-body">
-                    <div className="pkg-day-location">{day.location}</div>
+                    <div className="pkg-day-location">{day.city || day.location}</div>
                     {day.description && (
                       <div className="pkg-day-desc">{day.description}</div>
                     )}
@@ -129,7 +149,7 @@ export default function PackageInput({ onSubmit, loading }) {
         onClick={handleSubmit}
         disabled={!selectedId || loading}
       >
-        {loading ? '⏳ Calculating…' : '🗺️ Find Best Route for Package'}
+        {loading ? '⏳ Calculating...' : '🗺️ Find Best Route for Package'}
       </button>
     </div>
   );

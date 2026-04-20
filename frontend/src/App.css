@@ -1,8 +1,9 @@
 /* ── App Shell ── */
 .app {
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
+  overflow: hidden;
   background:
     radial-gradient(ellipse 80% 50% at 10% -10%, rgba(100,210,255,0.1) 0%, transparent 60%),
     radial-gradient(ellipse 60% 40% at 90% 100%, rgba(255,209,102,0.08) 0%, transparent 55%),
@@ -19,8 +20,7 @@
   background: rgba(6,12,24,0.85);
   backdrop-filter: blur(20px);
   -webkit-backdrop-filter: blur(20px);
-  position: sticky;
-  top: 0;
+  flex-shrink: 0;
   z-index: 50;
 }
 
@@ -58,7 +58,8 @@
   gap: 24px;
   padding: 28px 32px;
   flex: 1;
-  align-items: start;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* ── Input Panel ── */
@@ -71,9 +72,22 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  position: sticky;
-  top: 88px;
+  height: 100%;
+  overflow-y: auto;
   box-shadow: 0 32px 64px rgba(0,0,0,0.3), inset 0 1px 0 rgba(255,255,255,0.05);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100,210,255,0.2) transparent;
+}
+
+.route-input-panel::-webkit-scrollbar {
+  width: 5px;
+}
+.route-input-panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+.route-input-panel::-webkit-scrollbar-thumb {
+  background: rgba(100,210,255,0.2);
+  border-radius: 99px;
 }
 
 .panel-copy .section-label {
@@ -105,7 +119,22 @@
   display: flex;
   flex-direction: column;
   gap: 20px;
-  min-height: calc(100vh - 160px);
+  height: 100%;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100,210,255,0.2) transparent;
+}
+
+.route-output-panel::-webkit-scrollbar {
+  width: 5px;
+}
+.route-output-panel::-webkit-scrollbar-track {
+  background: transparent;
+}
+.route-output-panel::-webkit-scrollbar-thumb {
+  background: rgba(100,210,255,0.2);
+  border-radius: 99px;
 }
 
 /* ── Empty State ── */
@@ -897,13 +926,29 @@
 }
 
 @media (max-width: 860px) {
+  .app {
+    height: auto;
+    min-height: 100vh;
+    overflow: visible;
+  }
+
   .route-shell {
     grid-template-columns: 1fr;
     padding: 16px;
+    overflow: visible;
+    height: auto;
   }
 
   .route-input-panel {
-    position: static;
+    height: auto;
+    overflow-y: visible;
+    max-height: none;
+  }
+
+  .route-output-panel {
+    height: auto;
+    overflow-y: visible;
+    padding-right: 0;
   }
 
   .app-header {

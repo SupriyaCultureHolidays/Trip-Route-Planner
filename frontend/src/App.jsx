@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import CityInput from './components/CityInput';
 import PackageInput from './components/PackageInput';
 import Loader from './components/Loader';
@@ -8,13 +8,64 @@ import './App.css';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || import.meta.env.VITE_API_URL?.replace('/best-route', '');
 
+function normalizeCityList(cities = []) {
+  const seen = new Set();
+  const result = [];
+
+  for (const city of cities) {
+    const value = typeof city === 'string' ? city.trim() : '';
+    if (!value) continue;
+
+    const key = value.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(value);
+  }
+
+  return result;
+}
+
 export default function App() {
   const [mode, setMode] = useState('city'); // 'city' | 'package'
   const [selectedCities, setSelectedCities] = useState([]);
+  const [cities, setCities] = useState([]);
+  const [citiesLoading, setCitiesLoading] = useState(true);
+  const [citiesError, setCitiesError] = useState('');
   const [result, setResult] = useState(null);
   const [pkgResult, setPkgResult] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+
+    async function loadCities() {
+      try {
+        setCitiesError('');
+        const res = await fetch(`${API_BASE}/cities`);
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Failed to load cities');
+        if (!cancelled) {
+          setCities(normalizeCityList(data.cities || []));
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setCitiesError(err.message);
+          setCities([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setCitiesLoading(false);
+        }
+      }
+    }
+
+    loadCities();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   async function handleCitySubmit(cities) {
     setSelectedCities(cities);
@@ -97,9 +148,21 @@ export default function App() {
           </div>
 
           {mode === 'city' ? (
-            <CityInput onSubmit={handleCitySubmit} loading={loading} />
+            <CityInput
+              onSubmit={handleCitySubmit}
+              loading={loading}
+              cities={cities}
+              citiesLoading={citiesLoading}
+              citiesError={citiesError}
+            />
           ) : (
-            <PackageInput onSubmit={handlePackageSubmit} loading={loading} />
+            <PackageInput
+              onSubmit={handlePackageSubmit}
+              loading={loading}
+              cities={cities}
+              citiesLoading={citiesLoading}
+              citiesError={citiesError}
+            />
           )}
         </section>
 

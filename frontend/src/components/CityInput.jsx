@@ -1,23 +1,16 @@
 import { useMemo, useState } from 'react';
 
-const CITY_OPTIONS = [
-  'Agra', 'Ahmedabad', 'Ajmer', 'Alleppey', 'Amritsar', 'Aurangabad',
-  'Bangalore', 'Bhubaneswar', 'Chandigarh', 'Chennai', 'Coorg', 'Darjeeling',
-  'Dehradun', 'Delhi', 'Dharamshala', 'Gangtok', 'Goa', 'Gulmarg', 'Hampi',
-  'Haridwar', 'Hyderabad', 'Jaipur', 'Jaisalmer', 'Jodhpur', 'Kanyakumari',
-  'Kannur', 'Kasaragod', 'Kochi', 'Kodaikanal', 'Kolkata', 'Kozhikode',
-  'Kumarakom', 'Kashmir', 'Leh', 'Lucknow', 'Madurai', 'Manali', 'Mumbai',
-  'Munnar', 'Mysore', 'Noida', 'Ooty', 'Pahalgam', 'Pondicherry', 'Pune',
-  'Pushkar', 'Rameswaram', 'Rishikesh', 'Shimla', 'Srinagar', 'Thekkady',
-  'Thrissur', 'Tirupati', 'Trivandrum', 'Udaipur', 'Varanasi', 'Varkala',
-  'Visakhapatnam', 'Wayanad',
-];
-
 function createRow(id, city = '') {
   return { id, city };
 }
 
-export default function CityInput({ onSubmit, loading }) {
+export default function CityInput({
+  onSubmit,
+  loading,
+  cities = [],
+  citiesLoading = false,
+  citiesError = '',
+}) {
   const [rows, setRows] = useState([createRow(1)]);
 
   const selectedCities = useMemo(
@@ -25,7 +18,7 @@ export default function CityInput({ onSubmit, loading }) {
     [rows]
   );
 
-  const canSubmit = selectedCities.length >= 2;
+  const canSubmit = selectedCities.length >= 2 && cities.length > 0 && !citiesLoading;
 
   function updateRow(id, city) {
     setRows((cur) => cur.map((r) => (r.id === id ? { ...r, city } : r)));
@@ -49,6 +42,9 @@ export default function CityInput({ onSubmit, loading }) {
     <div className="city-input-card">
       <h2>Cities</h2>
 
+      {citiesError && <div className="pkg-error">⚠️ {citiesError}</div>}
+      {citiesLoading && <div className="pkg-loading">Loading cities from the database...</div>}
+
       <div className="city-picker-list">
         {rows.map((row, index) => {
           const usedByOthers = rows
@@ -67,14 +63,14 @@ export default function CityInput({ onSubmit, loading }) {
                   className="city-picker-select"
                   value={row.city}
                   onChange={(e) => updateRow(row.id, e.target.value)}
-                  disabled={loading}
+                  disabled={loading || citiesLoading || cities.length === 0}
                 >
-                  <option value="">Select a city…</option>
-                  {CITY_OPTIONS.filter(
-                    (city) => !usedByOthers.includes(city) || city === row.city
-                  ).map((city) => (
-                    <option key={city} value={city}>{city}</option>
-                  ))}
+                  <option value="">Select a city...</option>
+                  {cities
+                    .filter((city) => !usedByOthers.includes(city) || city === row.city)
+                    .map((city) => (
+                      <option key={city} value={city}>{city}</option>
+                    ))}
                 </select>
               </div>
 
@@ -119,8 +115,12 @@ export default function CityInput({ onSubmit, loading }) {
         onClick={() => canSubmit && onSubmit(selectedCities)}
         disabled={!canSubmit || loading}
       >
-        {loading ? '⏳ Calculating…' : `🗺️ Find Best Route (${selectedCities.length} cities)`}
+        {loading ? '⏳ Calculating...' : `🗺️ Find Best Route (${selectedCities.length} cities)`}
       </button>
+
+      {!citiesLoading && cities.length === 0 && !citiesError && (
+        <p className="hint">No active cities were found in tbl_Itn_CitiesAndDuration.</p>
+      )}
 
       {selectedCities.length === 1 && (
         <p className="hint">Add one more city to calculate a route.</p>

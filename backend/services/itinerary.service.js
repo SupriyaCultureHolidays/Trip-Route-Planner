@@ -61,10 +61,20 @@ async function getPackages() {
 
   const pool = await getPool();
   const result = await pool.request().query(`
-    SELECT Id, PackageId, City, Duration, Description
+    SELECT
+      Id,
+      PackageId,
+      City,
+      Duration,
+      Description,
+      IsActive,
+      CreatedBy,
+      CreatedDate,
+      UpdatedBy,
+      UpdatedDate
     FROM tbl_Itn_CitiesAndDuration
     WHERE IsActive = 1
-    ORDER BY PackageId
+    ORDER BY PackageId, Duration
   `);
 
   const records = result.recordset;
@@ -75,10 +85,17 @@ async function getPackages() {
     if (!packageMap.has(pid)) packageMap.set(pid, { packageId: pid, days: [] });
     packageMap.get(pid).days.push({
       id: row.Id,
+      packageId: row.PackageId,
+      city: normalizeCity(row.City),
       day: row.Duration ? row.Duration.trim() : '',
       dayNumber: parseStartDay(row.Duration),
       location: normalizeCity(row.City),
       description: row.Description ? row.Description.trim() : '',
+      isActive: row.IsActive,
+      createdBy: row.CreatedBy,
+      createdDate: row.CreatedDate,
+      updatedBy: row.UpdatedBy,
+      updatedDate: row.UpdatedDate,
     });
   }
 

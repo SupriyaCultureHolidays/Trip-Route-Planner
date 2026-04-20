@@ -1,5 +1,6 @@
 const { getBestRoute, getTripTransitions } = require('../services/route.service');
-const { invalidateCache, getItineraryData, getPackages } = require('../services/itinerary.service');
+const { invalidateCache, getPackages } = require('../services/itinerary.service');
+const { getPool } = require('../config/db');
 
 async function bestRoute(req, res) {
   try {
@@ -50,8 +51,27 @@ async function tripTransitions(req, res) {
 
 async function getCities(req, res) {
   try {
-    const { graph } = await getItineraryData();
-    const cities = Object.keys(graph).sort();
+    const pool = await getPool();
+    const result = await pool.request().query(`
+      SELECT DISTINCT City
+      FROM tbl_Itn_CitiesAndDuration
+      WHERE IsActive = 1
+        AND City IS NOT NULL
+      AND LTRIM(RTRIM(City)) <> ''
+      ORDER BY City
+    `);
+
+    const seen = new Set();
+    const cities = [];
+    for (const row of result.recordset) {
+      const city = typeof row.City === 'string' ? row.City.trim() : '';
+      if (!city) continue;
+      const key = city.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      cities.push(city);
+    }
+
     return res.json({ cities });
   } catch (err) {
     return res.status(500).json({ error: err.message });
@@ -85,7 +105,7 @@ async function packageRoute(req, res) {
         note: d.description,
       }));
 
-    const result = await getTripTransitions(days, `Package ${packageId}`);
+    const result = await getTripTransitions(days, `Package ${packageId}`, startLocation);
     return res.json({ ...result, packageDays: pkg.days });
   } catch (err) {
     console.error('[Controller] packageRoute error:', err.message);
