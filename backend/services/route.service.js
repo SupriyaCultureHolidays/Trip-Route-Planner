@@ -1,4 +1,8 @@
 const { getCityCoords, haversine } = require('../utils/graph.util');
+const {
+  collectTextSources,
+  extractPlaceMentionsFromSources,
+} = require('../utils/place-intelligence.util');
 
 const OSRM_BASE_URL = process.env.OSRM_BASE_URL;
 const NOMINATIM_BASE_URL = process.env.NOMINATIM_BASE_URL;
@@ -27,6 +31,24 @@ function normalizePlaceName(place) {
     .split(',')
     .map((part) => part.trim().replace(/\b\w/g, (ch) => ch.toUpperCase()))
     .join(', ');
+}
+
+function mergeUniquePlaces(...lists) {
+  const seen = new Set();
+  const merged = [];
+
+  for (const list of lists) {
+    for (const place of list || []) {
+      const name = normalizePlaceName(place);
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      merged.push(name);
+    }
+  }
+
+  return merged;
 }
 
 function dedupePlaces(places) {
@@ -88,7 +110,6 @@ async function fetchJson(url, options = {}) {
 async function geocodePlace(place) {
   const normalized = normalizePlaceName(place);
   if (!normalized) return null;
-  if (!NOMINATIM_BASE_URL) throw new Error('NOMINATIM_BASE_URL is not configured');
 
   const cacheKey = normalized.toLowerCase();
   const cached = getCachedValue(geocodeCache, cacheKey);
@@ -100,6 +121,8 @@ async function geocodePlace(place) {
     setCachedValue(geocodeCache, cacheKey, result, GEO_CACHE_TTL_MS);
     return result;
   }
+
+  if (!NOMINATIM_BASE_URL) return null;
 
   const candidates = [normalized, `${normalized}, India`];
 
@@ -161,7 +184,10 @@ async function getRoadMatrix(points) {
   if (points.length <= 1) {
     return { matrix: [[0]], units: 'km', source: 'single' };
   }
-  if (!OSRM_BASE_URL) throw new Error('OSRM_BASE_URL is not configured');
+
+  if (!OSRM_BASE_URL) {
+    return buildFallbackMatrix(points);
+  }
 
   const coords = points.map((p) => `${p.lon},${p.lat}`).join(';');
   const cacheKey = coords;
@@ -190,7 +216,7 @@ async function getRoadMatrix(points) {
 
 async function getRouteGeometry(points) {
   if (points.length <= 1) return null;
-  if (!OSRM_BASE_URL) throw new Error('OSRM_BASE_URL is not configured');
+  if (!OSRM_BASE_URL) return null;
 
   const coords = points.map((p) => `${p.lon},${p.lat}`).join(';');
   const cacheKey = coords;
@@ -426,6 +452,38 @@ async function generateOllamaSummary(prompt) {
   }
 }
 
+async function generateOllamaExtraction(prompt) {
+  const baseUrl = process.env.OLLAMA_BASE_URL;
+  const model = process.env.OLLAMA_MODEL;
+
+  if (!baseUrl || !model) return null;
+
+  try {
+    const payload = await fetchJson(`${baseUrl.replace(/\/$/, '')}/api/generate`, {
+      method: 'POST',
+      timeoutMs: 8000,
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        model,
+        prompt,
+        stream: false,
+      }),
+    });
+
+    const raw = typeof payload.response === 'string' ? payload.response.trim() : '';
+    if (!raw) return null;
+
+    const jsonStart = raw.indexOf('[');
+    const jsonEnd = raw.lastIndexOf(']');
+    if (jsonStart === -1 || jsonEnd === -1 || jsonEnd < jsonStart) return null;
+
+    const parsed = JSON.parse(raw.slice(jsonStart, jsonEnd + 1));
+    return Array.isArray(parsed) ? parsed : null;
+  } catch (err) {
+    return null;
+  }
+}
+
 async function optimizeRoute(points, forcedStart = '') {
   const matrixResult = await getRoadMatrix(points);
   const matrix = matrixResult.matrix;
@@ -504,6 +562,175 @@ function getTransferSuggestion(distance) {
   return {
     mode: 'Flight',
     rationale: 'Long-distance change. A flight is usually the best time-saving choice.',
+  };
+}
+
+function parseMaxDistanceKm(value, fallback = 300) {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.max(50, Math.min(1000, parsed));
+}
+
+async function geocodeManyPlaces(placeNames) {
+  const geocoded = [];
+  const missing = [];
+
+  for (const place of placeNames) {
+    const geo = await geocodePlace(place);
+    if (geo) {
+      geocoded.push(geo);
+    } else {
+      missing.push(normalizePlaceName(place));
+    }
+  }
+
+  return { geocoded, missing };
+}
+
+async function getHybridRoute(input = {}) {
+  const itemCities = Array.isArray(input.items)
+    ? input.items.map((item) => item && (item.city || item.City)).filter(Boolean)
+    : [];
+  const basePlaces = mergeUniquePlaces(
+    input.cities,
+    input.places,
+    input.selectedCities,
+    itemCities
+  );
+  const textSources = collectTextSources(input);
+  const heuristicMentions = extractPlaceMentionsFromSources(textSources);
+  const aiMentions = [];
+
+  if (textSources.length > 0) {
+    const extractionPrompt = [
+      'Extract travel places from the text below.',
+      'Return only a JSON array of objects with this shape:',
+      '[{"place":"Chocolate Hills","mappedCity":"Bohol","confidence":0.95}]',
+      'Rules:',
+      '- Return only actual locations, attractions, cities, islands, rivers, beaches, temples, viewpoints, or tour destinations.',
+      '- Prefer canonical names over shorthand.',
+      '- If you can map a place to a city, include "mappedCity". Otherwise use an empty string.',
+      '- Confidence is a number from 0 to 1.',
+      '- Do not include any prose.',
+      '',
+      `Text: ${textSources.join(' | ')}`,
+    ].join('\n');
+
+    const parsed = await generateOllamaExtraction(extractionPrompt);
+    if (Array.isArray(parsed)) {
+      for (const item of parsed) {
+        if (!item || typeof item !== 'object') continue;
+        const place = normalizePlaceName(item.place || item.location || item.name);
+        if (!place) continue;
+        aiMentions.push({
+          place,
+          mappedCity: normalizePlaceName(item.mappedCity || item.city || ''),
+          confidence: Number(item.confidence) || 0.6,
+          source: 'ai',
+          rawText: textSources.join(' | '),
+        });
+      }
+    }
+  }
+
+  const allMentions = [];
+  const seenMentions = new Set();
+  for (const mention of [...aiMentions, ...heuristicMentions]) {
+    const key = mention.place.toLowerCase();
+    if (seenMentions.has(key)) continue;
+    seenMentions.add(key);
+    allMentions.push(mention);
+  }
+
+  const maxDistanceKm = parseMaxDistanceKm(input.maxDistanceKm, 300);
+  const candidateCities = mergeUniquePlaces(
+    basePlaces,
+    allMentions.map((item) => item.mappedCity).filter(Boolean)
+  );
+  const candidatePool = candidateCities.length > 0 ? candidateCities : basePlaces;
+
+  const [baseGeo, candidateGeo, mentionGeo] = await Promise.all([
+    geocodeManyPlaces(basePlaces),
+    geocodeManyPlaces(candidatePool),
+    geocodeManyPlaces(allMentions.map((item) => item.mappedCity || item.place)),
+  ]);
+
+  const candidateGeocoded = candidateGeo.geocoded.map((item) => ({
+    name: item.name,
+    lat: item.lat,
+    lon: item.lon,
+  }));
+
+  const extractionDetails = allMentions.map((mention, index) => {
+    const geo = mentionGeo.geocoded[index] || null;
+    let resolvedCity = mention.mappedCity || '';
+    let distanceKm = null;
+    let included = false;
+    let reason = 'No city mapping was resolved.';
+
+    if (geo && candidateGeocoded.length > 0) {
+      let bestCity = null;
+      let minDistance = Infinity;
+
+      for (const city of candidateGeocoded) {
+        const dist = haversine(
+          { lat: geo.lat, lon: geo.lon },
+          { lat: city.lat, lon: city.lon }
+        );
+        if (dist < minDistance) {
+          minDistance = dist;
+          bestCity = city.name;
+        }
+      }
+
+      if (bestCity) {
+        resolvedCity = bestCity;
+        distanceKm = minDistance;
+        included = minDistance <= maxDistanceKm;
+        reason = included
+          ? `Mapped within ${Math.round(minDistance)} km of ${bestCity}.`
+          : `Mapped to ${bestCity}, but it is outside the ${maxDistanceKm} km filter.`;
+      }
+    } else if (geo) {
+      resolvedCity = mention.mappedCity || mention.place;
+      included = true;
+      reason = 'No anchor city was available, so the extracted place was used directly.';
+    } else if (resolvedCity) {
+      included = true;
+      reason = `Using mapped city ${resolvedCity}.`;
+    }
+
+    return {
+      ...mention,
+      resolvedCity: resolvedCity || mention.place,
+      distanceKm: distanceKm === null ? null : Number(distanceKm.toFixed(2)),
+      included,
+      reason,
+    };
+  });
+
+  const finalPlaces = mergeUniquePlaces(
+    basePlaces,
+    extractionDetails.filter((item) => item.included).map((item) => item.resolvedCity)
+  );
+
+  const routeInput = finalPlaces.length > 0 ? finalPlaces : basePlaces;
+  const route = await getBestRoute(routeInput, input.start || routeInput[0] || '');
+
+  return {
+    ...route,
+    pipeline: {
+      mode: 'hybrid',
+      maxDistanceKm,
+      selectedCities: basePlaces,
+      extractedPlaces: extractionDetails,
+      includedPlaces: extractionDetails.filter((item) => item.included),
+      skippedPlaces: extractionDetails.filter((item) => !item.included),
+      finalPlaces,
+      aiEnabled: aiMentions.length > 0,
+      textSources,
+      baseGeocoded: baseGeo.geocoded,
+    },
   };
 }
 
@@ -668,4 +895,11 @@ async function getTripTransitions(inputDays, tripName = '') {
   };
 }
 
-module.exports = { getBestRoute, getTripTransitions, getTransferSuggestion, normalizePlaceName };
+module.exports = {
+  getBestRoute,
+  getHybridRoute,
+  getTripTransitions,
+  getTransferSuggestion,
+  normalizePlaceName,
+  parseMaxDistanceKm,
+};

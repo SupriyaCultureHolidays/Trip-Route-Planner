@@ -1,95 +1,109 @@
-const { getPool } = require('../config/db');
-const { buildGraph } = require('../utils/graph.util');
 const NodeCache = require('node-cache');
+const { getPool, sql } = require('../config/db');
 
-// Cache itinerary data for 10 minutes to avoid repeated DB hits
 const cache = new NodeCache({ stdTTL: 600 });
 
-/**
- * Parse the "Days" field and return the starting day number.
- * Handles formats: "Day 1-Day 3", "Day 4", "Day 1 - Day 2", etc.
- */
-function parseStartDay(daysStr) {
-  if (!daysStr) return 999;
-  const match = daysStr.match(/Day\s*(\d+)/i);
-  return match ? parseInt(match[1], 10) : 999;
+function normalizeText(value) {
+  return typeof value === 'string' ? value.trim().replace(/\s+/g, ' ') : '';
 }
 
-/**
- * Normalize city name: trim whitespace, title-case.
- */
-function normalizeCity(city) {
-  if (!city) return null;
-  return city.trim().replace(/\b\w/g, (c) => c.toUpperCase());
+function normalizeCity(value) {
+  const text = normalizeText(value);
+  if (!text) return '';
+  return text
+    .split(' ')
+    .map((word) => {
+      if (!word) return word;
+      return word[0].toUpperCase() + word.slice(1).toLowerCase();
+    })
+    .join(' ');
 }
 
-/**
- * Fetch all active itinerary records and return:
- * - routesByPackage: Map<packageId, string[]>  (ordered city list)
- * - graph: adjacency map built from all routes
- */
-async function getItineraryData() {
-  const cached = cache.get('itinerary');
-  if (cached) {
-    console.log('[Cache] Returning cached itinerary data');
-    return cached;
-  }
+function parseStartDay(duration) {
+  const text = normalizeText(duration);
+  if (!text) return 999;
+  const match = text.match(/Day\s*(\d+)/i);
+  return match ? Number(match[1]) : 999;
+}
+
+function parseEndDay(duration) {
+  const text = normalizeText(duration);
+  if (!text) return 999;
+  const match = text.match(/Day\s*(\d+)\s*-\s*Day\s*(\d+)/i);
+  if (match) return Number(match[2]);
+  return parseStartDay(text);
+}
+
+function formatItineraryRow(row) {
+  return {
+    id: row.Id,
+    packageId: row.PackageId,
+    city: normalizeCity(row.City),
+    duration: normalizeText(row.Duration),
+    description: normalizeText(row.Description),
+    isActive: Number(row.IsActive) === 1,
+    createdBy: normalizeText(row.CreatedBy),
+    createdDate: row.CreatedDate || null,
+    updatedBy: normalizeText(row.UpdatedBy),
+    updatedDate: row.UpdatedDate || null,
+    startDay: parseStartDay(row.Duration),
+    endDay: parseEndDay(row.Duration),
+  };
+}
+
+async function getItineraryCities() {
+  const cached = cache.get('cities');
+  if (cached) return cached;
 
   const pool = await getPool();
   const result = await pool.request().query(`
-    SELECT PackageId, City, Duration
+    SELECT DISTINCT LTRIM(RTRIM(City)) AS City
     FROM tbl_Itn_CitiesAndDuration
     WHERE IsActive = 1
-    ORDER BY PackageId, Duration
+      AND City IS NOT NULL
+      AND LTRIM(RTRIM(City)) <> ''
+    ORDER BY LTRIM(RTRIM(City))
   `);
 
-  const records = result.recordset;
-  console.log(`[DB] Fetched ${records.length} itinerary records`);
+  const cities = result.recordset
+    .map((row) => normalizeCity(row.City))
+    .filter(Boolean);
 
-  // Group by PackageId using a Map for O(1) lookups
-  const packageMap = new Map();
-  for (const row of records) {
-    const pid = row.PackageId;
-    if (!packageMap.has(pid)) packageMap.set(pid, []);
-    packageMap.get(pid).push({
-      city: normalizeCity(row.City),
-      startDay: parseStartDay(row.Duration),
-    });
-  }
-
-  // Sort each package's cities by day and deduplicate consecutive duplicates
-  const routesByPackage = new Map();
-  for (const [pid, entries] of packageMap) {
-    entries.sort((a, b) => a.startDay - b.startDay);
-
-    const orderedCities = [];
-    for (const { city } of entries) {
-      if (!city) continue;
-      // Remove consecutive duplicates (e.g., Kochi → Kochi)
-      if (orderedCities[orderedCities.length - 1] !== city) {
-        orderedCities.push(city);
-      }
-    }
-
-    if (orderedCities.length > 0) {
-      routesByPackage.set(pid, orderedCities);
-    }
-  }
-
-  const graph = buildGraph([...routesByPackage.values()]);
-
-  const data = { routesByPackage, graph };
-  cache.set('itinerary', data);
-  console.log(`[Cache] Itinerary data cached (${routesByPackage.size} packages)`);
-
-  return data;
+  cache.set('cities', cities);
+  return cities;
 }
 
-/**
- * Invalidate the itinerary cache (call after DB updates).
- */
+async function getItineraryDurations(city) {
+  const normalizedCity = normalizeText(city);
+  if (!normalizedCity) return [];
+
+  const cacheKey = `durations:${normalizedCity.toLowerCase()}`;
+  const cached = cache.get(cacheKey);
+  if (cached) return cached;
+
+  const pool = await getPool();
+  const request = pool.request();
+  request.input('city', sql.VarChar(250), normalizedCity);
+
+  const result = await request.query(`
+    SELECT Id, PackageId, City, Duration, Description, IsActive, CreatedBy, CreatedDate, UpdatedBy, UpdatedDate
+    FROM tbl_Itn_CitiesAndDuration
+    WHERE IsActive = 1
+      AND LOWER(LTRIM(RTRIM(City))) = LOWER(LTRIM(RTRIM(@city)))
+    ORDER BY PackageId, Id
+  `);
+
+  const rows = result.recordset.map(formatItineraryRow);
+  cache.set(cacheKey, rows);
+  return rows;
+}
+
 function invalidateCache() {
-  cache.del('itinerary');
+  cache.flushAll();
 }
 
-module.exports = { getItineraryData, invalidateCache };
+module.exports = {
+  getItineraryCities,
+  getItineraryDurations,
+  invalidateCache,
+};

@@ -1,7 +1,6 @@
 require('dotenv').config();
 const express = require('express');
 const cors = require('cors');
-const { getPool } = require('./config/db');
 const routeRoutes = require('./routes/route.routes');
 
 const app = express();
@@ -38,13 +37,12 @@ app.use((err, _req, res, _next) => {
 
 (async () => {
   try {
-    await getPool();
     app.listen(PORT, () => {
       console.log(`[Server] Backend running on http://localhost:${PORT}`);
-      console.log(`[Server] POST http://localhost:${PORT}/api/best-route`);
+      console.log(`[Server] POST http://localhost:${PORT}/api/intelligent-route`);
     });
   } catch (err) {
-    console.error('[Server] Failed to connect to DB:', err.message);
+    console.error('[Server] Failed to start server:', err.message);
     process.exit(1);
   }
 })();
